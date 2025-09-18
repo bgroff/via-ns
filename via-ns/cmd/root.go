@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"text/template"
 
 	"github.com/spf13/cobra"
 )
@@ -39,12 +40,19 @@ var publishCmd = &cobra.Command{
 	RunE:  runPublish,
 }
 
+var createCmd = &cobra.Command{
+	Use:   "create",
+	Short: "Create a new namespace deployment structure from templates",
+	RunE:  runCreate,
+}
+
 var airbyteImages = []string{
 	"airbyte/bootloader",
 	"airbyte/connector-builder-server",
 	"airbyte/connector-sidecar",
 	"airbyte/container-orchestrator",
 	"airbyte/cron",
+	"airbyte/db",
 	"airbyte/server",
 	"airbyte/worker",
 	"airbyte/workload-api-server",
@@ -69,8 +77,14 @@ func init() {
 	publishCmd.MarkFlagRequired("tag")
 	publishCmd.MarkFlagRequired("branch")
 
+	createCmd.Flags().StringVarP(&environment, "environment", "e", "", "Environment name (required)")
+	createCmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Kubernetes namespace (required)")
+	createCmd.MarkFlagRequired("environment")
+	createCmd.MarkFlagRequired("namespace")
+
 	rootCmd.AddCommand(deployCmd)
 	rootCmd.AddCommand(publishCmd)
+	rootCmd.AddCommand(createCmd)
 }
 
 func Execute() {
@@ -100,6 +114,11 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("failed to create namespace: %w", err)
 		}
 		fmt.Printf("Namespace %s already exists\n", namespace)
+	}
+
+	// Generate files from templates if they don't exist
+	if err := generateFilesFromTemplates(namespace, valuesDir); err != nil {
+		return fmt.Errorf("failed to generate files from templates: %w", err)
 	}
 
 	// Apply all manifests in the namespace directory (except values.yaml)
@@ -243,5 +262,106 @@ func runPublish(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println("\nSuccessfully published all images to ECR")
+	return nil
+}
+
+func generateFilesFromTemplates(namespace, valuesDir string) error {
+	// Create output directory if it doesn't exist
+	if err := os.MkdirAll(valuesDir, 0755); err != nil {
+		return fmt.Errorf("failed to create output directory: %w", err)
+	}
+
+	// Template files to generate
+	templates := []struct {
+		templateFile string
+		outputFile   string
+		description  string
+	}{
+		{"templates/ingress.yaml.template", filepath.Join(valuesDir, "ingress.yaml"), "ingress with hostname"},
+		{"templates/values.yaml.template", filepath.Join(valuesDir, "values.yaml"), "values with image tag"},
+		{"templates/enterprise-license.yaml", filepath.Join(valuesDir, "enterprise-license.yaml"), "license secret"},
+	}
+
+	// Template data
+	data := struct {
+		Namespace string
+	}{
+		Namespace: namespace,
+	}
+
+	for _, tmplInfo := range templates {
+		// Skip if file already exists
+		if _, err := os.Stat(tmplInfo.outputFile); err == nil {
+			fmt.Printf("%s already exists, skipping\n", filepath.Base(tmplInfo.outputFile))
+			continue
+		}
+
+		// For non-template files (like enterprise-license.yaml), just copy
+		if !strings.HasSuffix(tmplInfo.templateFile, ".template") {
+			content, err := ioutil.ReadFile(tmplInfo.templateFile)
+			if err != nil {
+				return fmt.Errorf("failed to read %s: %w", tmplInfo.templateFile, err)
+			}
+			if err := ioutil.WriteFile(tmplInfo.outputFile, content, 0644); err != nil {
+				return fmt.Errorf("failed to write %s: %w", tmplInfo.outputFile, err)
+			}
+			fmt.Printf("Copied %s to %s\n", filepath.Base(tmplInfo.templateFile), tmplInfo.outputFile)
+			continue
+		}
+
+		// Read template file
+		templateContent, err := ioutil.ReadFile(tmplInfo.templateFile)
+		if err != nil {
+			return fmt.Errorf("failed to read template %s: %w", tmplInfo.templateFile, err)
+		}
+
+		// Parse and execute template
+		tmpl, err := template.New(filepath.Base(tmplInfo.templateFile)).Parse(string(templateContent))
+		if err != nil {
+			return fmt.Errorf("failed to parse template %s: %w", tmplInfo.templateFile, err)
+		}
+
+		// Create output file
+		outputFile, err := os.Create(tmplInfo.outputFile)
+		if err != nil {
+			return fmt.Errorf("failed to create %s: %w", tmplInfo.outputFile, err)
+		}
+
+		// Execute template
+		if err := tmpl.Execute(outputFile, data); err != nil {
+			outputFile.Close()
+			return fmt.Errorf("failed to execute template %s: %w", tmplInfo.templateFile, err)
+		}
+		outputFile.Close()
+
+		fmt.Printf("Generated %s (%s: %s)\n", filepath.Base(tmplInfo.outputFile), tmplInfo.description, namespace)
+	}
+
+	return nil
+}
+
+func runCreate(cmd *cobra.Command, args []string) error {
+	valuesDir := filepath.Join("..", fmt.Sprintf("%s/%s", environment, namespace))
+
+	// Check if directory already exists
+	if _, err := os.Stat(valuesDir); err == nil {
+		return fmt.Errorf("directory %s already exists", valuesDir)
+	}
+
+	fmt.Printf("Creating deployment structure for environment=%s, namespace=%s\n", environment, namespace)
+
+	// Generate all files from templates
+	if err := generateFilesFromTemplates(namespace, valuesDir); err != nil {
+		return fmt.Errorf("failed to generate files from templates: %w", err)
+	}
+
+	fmt.Printf("\nSuccessfully created deployment structure at %s\n", valuesDir)
+	fmt.Printf("Files created:\n")
+	fmt.Printf("  - ingress.yaml (hostname: %s.land.dev.internal.airbyte.dev)\n", namespace)
+	fmt.Printf("  - values.yaml (image tag: %s)\n", namespace)
+	fmt.Printf("  - enterprise-license.yaml\n")
+	fmt.Printf("\nYou can now deploy using:\n")
+	fmt.Printf("  via-ns deploy -e %s -n %s -c <chart-path> -r <release-name>\n", environment, namespace)
+
 	return nil
 }

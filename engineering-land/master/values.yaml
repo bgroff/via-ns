@@ -1,0 +1,25 @@
+global:
+  edition: "enterprise"
+  airbyteUrl: "https://master.land.dev.internal.airbyte.dev"
+
+  image:
+    tag: "master"
+
+  enterprise:
+    secretName: "airbyte-license"
+    licenseKeySecretKey: "LICENSE_KEY"
+
+  env_vars:
+    TRACKING_STRATEGY: logging
+
+  auth:
+    enabled: true
+    identityProvider:
+      type: generic-oidc
+      genericOidc:
+        clientId: airbyte-webapp
+        issuer: https://keycloak.internal.airbyte.dev/auth/realms/airbyte
+        endpoints:
+          authorizationServerEndpoint: https://keycloak.internal.airbyte.dev/auth/realms/airbyte
+          jwksEndpoint: https://keycloak.internal.airbyte.dev/auth/realms/airbyte/protocol/openid-connect/certs
+        fields: {}

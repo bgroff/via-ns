@@ -1,0 +1,133 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slack-deploy-service
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: slack-deploy
+  template:
+    metadata:
+      labels:
+        app: slack-deploy
+    spec:
+      nodeSelector:
+        eks.amazonaws.com/nodegroup: builds
+      serviceAccountName: slack-deploy
+      containers:
+      - name: dind
+        image: docker:24-dind
+        securityContext:
+          privileged: true
+        env:
+        - name: DOCKER_TLS_CERTDIR
+          value: ""
+        volumeMounts:
+        - name: docker-storage
+          mountPath: /var/lib/docker
+      - name: slack-deploy
+        image: 808849570683.dkr.ecr.us-west-2.amazonaws.com/slack-deploy:latest
+        ports:
+        - containerPort: 8080
+        env:
+        - name: DOCKER_HOST
+          value: tcp://localhost:2375
+        - name: SLACK_VERIFICATION_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: slack-deploy-secret
+              key: verification-token
+              optional: true
+        - name: GITHUB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: slack-deploy-secret
+              key: github-token
+        - name: AWS_REGION
+          value: us-west-2
+        - name: DOCKER_REGISTRY
+          value: 808849570683.dkr.ecr.us-west-2.amazonaws.com
+      volumes:
+      - name: docker-storage
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: slack-deploy-service
+  namespace: default
+spec:
+  selector:
+    app: slack-deploy
+  ports:
+  - port: 80
+    targetPort: 8080
+  type: NodePort 
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: slack-deploy-ingress
+  namespace: default
+  annotations:
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-west-2:808849570683:certificate/5f54a534-2c8c-4cf0-a8e5-a61db82a8643
+    alb.ingress.kubernetes.io/group.name: engineering-land-ingress
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "30"
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+    alb.ingress.kubernetes.io/healthcheck-port: traffic-port
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTP
+    alb.ingress.kubernetes.io/healthcheck-timeout-seconds: "5"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/success-codes: "200"
+    alb.ingress.kubernetes.io/target-group-attributes: stickiness.enabled=false
+    alb.ingress.kubernetes.io/unhealthy-threshold-count: "2"
+    kubernetes.io/ingress.class: alb
+    kubernetes.io/tls-acme: "true"
+spec:
+  ingressClassName: alb
+  rules:
+  - host: deploy.dev.land.internal.airbyte.dev
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: slack-deploy-service
+            port:
+              number: 80
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: slack-deploy
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: slack-deploy
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get", "list", "create", "delete"]
+- apiGroups: ["*"]
+  resources: ["*"]
+  verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: slack-deploy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: slack-deploy
+subjects:
+- kind: ServiceAccount
+  name: slack-deploy
+  namespace: default

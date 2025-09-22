@@ -1,0 +1,97 @@
+name: Deploy Branch to Namespace
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to deploy'
+        required: true
+      namespace:
+        description: 'Namespace (sanitized branch name)'
+        required: true
+      response_url:
+        description: 'Slack response URL'
+        required: false
+      user:
+        description: 'User who triggered deployment'
+        required: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v3
+        with:
+          ref: ${{ github.event.inputs.branch }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-region: us-west-2
+          role-to-assume: arn:aws:iam::808849570683:role/github-actions-deploy
+
+      - name: Login to ECR
+        run: |
+          aws ecr get-login-password --region us-west-2 | docker login --username AWS --password-stdin 808849570683.dkr.ecr.us-west-2.amazonaws.com
+
+      - name: Install via
+        run: |
+          curl -sfL https://raw.githubusercontent.com/airbytehq/airbyte/master/tools/via/install.sh | sh -
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Setup Dagger
+        uses: dagger/dagger-action@v5
+
+      - name: Build Airbyte
+        run: |
+          via build --oss
+
+      - name: Build and Push Docker Images
+        run: |
+          via docker build --oss --platform linux/amd64 --tag ${{ github.event.inputs.namespace }} --publish
+        env:
+          DOCKER_REGISTRY: 808849570683.dkr.ecr.us-west-2.amazonaws.com
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig --name engineering-land --region us-west-2
+
+      - name: Install via-ns
+        run: |
+          git clone https://github.com/airbytehq/ns-scoped-deploys.git /tmp/ns-deploy
+          cd /tmp/ns-deploy/via-ns
+          go build -o /usr/local/bin/via-ns .
+          cp -r templates /usr/local/bin/
+
+      - name: Create namespace and deploy
+        run: |
+          via-ns create --environment engineering-land --namespace ${{ github.event.inputs.namespace }} || true
+          via-ns deploy \
+            --environment engineering-land \
+            --namespace ${{ github.event.inputs.namespace }} \
+            --chart oss/charts/v2/airbyte \
+            --release airbyte
+
+      - name: Send success notification
+        if: success() && github.event.inputs.response_url != ''
+        run: |
+          curl -X POST "${{ github.event.inputs.response_url }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "response_type": "in_channel",
+              "text": "✅ Deployment successful!\n📍 URL: https://${{ github.event.inputs.namespace }}.dev.land.internal.airbyte.dev\n📦 Namespace: ${{ github.event.inputs.namespace }}\n⏰ Expires: 3 days from now"
+            }'
+
+      - name: Send failure notification
+        if: failure() && github.event.inputs.response_url != ''
+        run: |
+          curl -X POST "${{ github.event.inputs.response_url }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "response_type": "in_channel",
+              "text": "❌ Deployment failed for branch ${{ github.event.inputs.branch }}. Check the logs at: https://github.com/airbytehq/airbyte-platform-internal/actions"
+            }'

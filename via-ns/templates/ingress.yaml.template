@@ -22,19 +22,19 @@ metadata:
 spec:
   ingressClassName: alb
   rules:
-  - host: {{.Namespace}}.land.dev.internal.airbyte.dev
+  - host: {{.Namespace}}.dev.land.internal.airbyte.dev
     http:
       paths:
       - backend:
           service:
-            name: {{.Namespace}}-airbyte-connector-builder-server-svc
+            name: airbyte-airbyte-connector-builder-server-svc
             port:
               name: http
         path: /api/v1/connector_builder
         pathType: Prefix
       - backend:
           service:
-            name: {{.Namespace}}-airbyte-server-svc
+            name: airbyte-airbyte-server-svc
             port:
               name: http
         path: /

@@ -1,6 +1,6 @@
 global:
   edition: "enterprise"
-  airbyteUrl: "https://{{.Namespace}}.land.dev.internal.airbyte.dev"
+  airbyteUrl: "https://{{.Namespace}}.dev.land.internal.airbyte.dev"
 
   image:
     tag: "{{.Namespace}}"
@@ -23,3 +23,11 @@ global:
           authorizationServerEndpoint: https://keycloak.internal.airbyte.dev/auth/realms/airbyte
           jwksEndpoint: https://keycloak.internal.airbyte.dev/auth/realms/airbyte/protocol/openid-connect/certs
         fields: {}
+
+server:
+  service:
+    type: NodePort
+
+connectorBuilderServer:
+  service:
+    type: NodePort

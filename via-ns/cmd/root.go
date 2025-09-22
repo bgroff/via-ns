@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -95,25 +96,44 @@ func Execute() {
 }
 
 func runDeploy(cmd *cobra.Command, args []string) error {
-	valuesDir := filepath.Join("..", fmt.Sprintf("%s/%s", environment, namespace))
+	valuesDir := fmt.Sprintf("%s/%s", environment, namespace)
 	valuesFile := filepath.Join(valuesDir, "values.yaml")
 
 	if _, err := os.Stat(valuesFile); os.IsNotExist(err) {
 		return fmt.Errorf("values file not found: %s", valuesFile)
 	}
 
-	// Create namespace
-	fmt.Printf("Creating namespace: %s\n", namespace)
-	createNsCmd := exec.Command("kubectl", "create", "namespace", namespace)
-	createNsCmd.Stdout = os.Stdout
-	createNsCmd.Stderr = os.Stderr
-	if err := createNsCmd.Run(); err != nil {
-		// Namespace might already exist, check if that's the case
-		checkNsCmd := exec.Command("kubectl", "get", "namespace", namespace)
-		if checkErr := checkNsCmd.Run(); checkErr != nil {
+	// Check if namespace exists
+	fmt.Printf("Checking namespace: %s\n", namespace)
+	checkNsCmd := exec.Command("kubectl", "get", "namespace", namespace)
+	checkNsCmd.Stdout = nil
+	checkNsCmd.Stderr = nil
+	nsExists := checkNsCmd.Run() == nil
+
+	if !nsExists {
+		// Create namespace with expiration annotation
+		fmt.Printf("Creating namespace: %s\n", namespace)
+		expiresAt := time.Now().AddDate(0, 0, 3).Format(time.RFC3339) // 3 days from now
+
+		namespaceYaml := fmt.Sprintf(`apiVersion: v1
+kind: Namespace
+metadata:
+  name: %s
+  annotations:
+    airbyte.dev/deploy.expiresAt: "%s"
+`, namespace, expiresAt)
+
+		// Apply namespace YAML
+		createNsCmd := exec.Command("kubectl", "apply", "-f", "-")
+		createNsCmd.Stdin = strings.NewReader(namespaceYaml)
+		createNsCmd.Stdout = os.Stdout
+		createNsCmd.Stderr = os.Stderr
+		if err := createNsCmd.Run(); err != nil {
 			return fmt.Errorf("failed to create namespace: %w", err)
 		}
-		fmt.Printf("Namespace %s already exists\n", namespace)
+		fmt.Printf("Created namespace %s with expiration: %s\n", namespace, expiresAt)
+	} else {
+		fmt.Printf("Namespace %s already exists, continuing...\n", namespace)
 	}
 
 	// Generate files from templates if they don't exist
@@ -277,9 +297,9 @@ func generateFilesFromTemplates(namespace, valuesDir string) error {
 		outputFile   string
 		description  string
 	}{
-		{"templates/ingress.yaml.template", filepath.Join(valuesDir, "ingress.yaml"), "ingress with hostname"},
-		{"templates/values.yaml.template", filepath.Join(valuesDir, "values.yaml"), "values with image tag"},
-		{"templates/enterprise-license.yaml", filepath.Join(valuesDir, "enterprise-license.yaml"), "license secret"},
+		{"/templates/ingress.yaml.template", filepath.Join(valuesDir, "ingress.yaml"), "ingress with hostname"},
+		{"/templates/values.yaml.template", filepath.Join(valuesDir, "values.yaml"), "values with image tag"},
+		{"/templates/enterprise-license.yaml", filepath.Join(valuesDir, "enterprise-license.yaml"), "license secret"},
 	}
 
 	// Template data
@@ -341,7 +361,7 @@ func generateFilesFromTemplates(namespace, valuesDir string) error {
 }
 
 func runCreate(cmd *cobra.Command, args []string) error {
-	valuesDir := filepath.Join("..", fmt.Sprintf("%s/%s", environment, namespace))
+	valuesDir := fmt.Sprintf("%s/%s", environment, namespace)
 
 	// Check if directory already exists
 	if _, err := os.Stat(valuesDir); err == nil {
@@ -357,7 +377,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("\nSuccessfully created deployment structure at %s\n", valuesDir)
 	fmt.Printf("Files created:\n")
-	fmt.Printf("  - ingress.yaml (hostname: %s.land.dev.internal.airbyte.dev)\n", namespace)
+	fmt.Printf("  - ingress.yaml (hostname: %s.dev.land.internal.airbyte.dev)\n", namespace)
 	fmt.Printf("  - values.yaml (image tag: %s)\n", namespace)
 	fmt.Printf("  - enterprise-license.yaml\n")
 	fmt.Printf("\nYou can now deploy using:\n")
